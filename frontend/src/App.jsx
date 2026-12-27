@@ -3,6 +3,8 @@ import CustomerView from "./CustomerView";
 import StaffDashboard from "./StaffDashboard";
 import AuthPage from "./AuthPage";
 import AdminPage from "./AdminPage";
+import HomePage from "./HomePage";
+import { FaqPage, ContactPage, PrivacyPage, TermsPage } from "./InfoPages";
 
 export default function App() {
   return (
@@ -13,7 +15,12 @@ export default function App() {
         <Route path="/register" element={<AuthPage mode="register" />} />
         <Route path="/staff" element={<StaffDashboard />} />
         <Route path="/admin" element={<AdminPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="/" element={<HomePage />} />
+        <Route path="/faq" element={<FaqPage />} />
+        <Route path="/contact" element={<ContactPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

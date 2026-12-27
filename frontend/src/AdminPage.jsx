@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "./api";
+import Logo from "./Logo";
 
 export default function AdminPage() {
   const [key, setKey] = useState("");
@@ -27,6 +28,7 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-5 max-w-3xl mx-auto space-y-4">
+      <Logo />
       <h1 className="text-xl font-bold">Platform admin</h1>
       <form onSubmit={(e) => { e.preventDefault(); load(); }} className="flex gap-2">
         <input type="password" placeholder="Admin key" value={key} onChange={(e) => setKey(e.target.value)}

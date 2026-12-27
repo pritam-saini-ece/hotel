@@ -15,6 +15,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { api, useLiveSocket } from "./api";
+import Logo from "./Logo";
 
 
 const STATUS_STEPS = [
@@ -501,6 +502,9 @@ export default function CustomerView() {
             );
           })}
         </section>
+        <footer className="flex justify-center items-center gap-1.5 pt-4 text-[11px] text-slate-400">
+          Powered by <Logo size={16} />
+        </footer>
       </main>
 
       {cartItems.length > 0 && (

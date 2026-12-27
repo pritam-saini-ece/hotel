@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { api, getToken, setToken } from "./api";
+import Logo from "./Logo";
 
 export default function AuthPage({ mode }) {
   const register = mode === "register";
@@ -45,6 +46,7 @@ export default function AuthPage({ mode }) {
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-5">
       <form onSubmit={submit} className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
         <div>
+          <Link to="/"><Logo className="mb-4" /></Link>
           <h1 className="text-xl font-bold">{register ? "Register your restaurant" : "Restaurant login"}</h1>
           <p className="text-xs text-slate-400 mt-1">
             {register ? "QR menu, live kitchen screen and billing. Free trial." : "Open your kitchen dashboard."}
@@ -62,6 +64,9 @@ export default function AuthPage({ mode }) {
           <Link to={register ? "/login" : "/register"} className="text-emerald-400 font-semibold">
             {register ? "Log in" : "Register"}
           </Link>
+        </p>
+        <p className="text-xs text-slate-500 text-center">
+          <Link to="/faq">FAQ</Link> · <Link to="/contact">Contact</Link> · <Link to="/privacy">Privacy</Link> · <Link to="/terms">Terms</Link>
         </p>
       </form>
     </div>

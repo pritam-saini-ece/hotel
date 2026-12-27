@@ -18,6 +18,8 @@ import {
 import { Navigate, useNavigate } from "react-router-dom";
 import { api, getToken, setToken, useLiveSocket } from "./api";
 import SettingsTab from "./SettingsTab";
+import Logo from "./Logo";
+import { BRAND } from "./brand";
 
 const KDS_COLUMNS = [
   { key: "waiting", title: "NEW", headerBg: "bg-amber-400 text-slate-950" },
@@ -163,6 +165,7 @@ export default function StaffDashboard() {
       <header className="flex flex-wrap justify-between items-center gap-4 mb-5 print:hidden">
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
+            <Logo showName={false} />
             {restaurant.name}
             <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ml-2 ${online ? "text-emerald-400" : "text-rose-400"}`}>
               <span className={`w-2 h-2 rounded-full animate-pulse ${online ? "bg-emerald-400" : "bg-rose-400"}`} />
@@ -207,6 +210,7 @@ export default function StaffDashboard() {
           <button onClick={logout} className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-400 hover:text-white">
             <LogOut size={14} /> Log out
           </button>
+          <a href="/faq" target="_blank" rel="noreferrer" className="px-3 py-2 text-xs font-semibold text-slate-400 hover:text-white">Help</a>
         </div>
       </header>
 
@@ -680,6 +684,7 @@ export default function StaffDashboard() {
                   </div>
                   <p className="text-[10px] text-slate-400 break-all print:hidden">{tableUrl}</p>
                   <button onClick={() => resetQr(num)} className="mt-2 text-[10px] font-semibold text-rose-600 print:hidden">New QR</button>
+                  <p className="mt-2 text-[9px] text-slate-400">Powered by {BRAND.name}</p>
                 </div>
               );
             })}
