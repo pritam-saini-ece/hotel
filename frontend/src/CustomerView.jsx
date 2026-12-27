@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ShoppingBag,
@@ -14,11 +14,8 @@ import {
   Star,
   ExternalLink,
 } from "lucide-react";
+import { api, useLiveSocket } from "./api";
 
-const API = `http://${window.location.hostname}:8000`;
-const WS_BASE = `ws://${window.location.hostname}:8000`;
-const GOOGLE_REVIEW_URL = "https://search.google.com/local/writereview?placeid=YOUR_PLACE_ID";
-const UPI_QR_VALUE = "upi://pay?pa=restaurant@upi&pn=SmartQRRestaurant&cu=INR";
 
 const STATUS_STEPS = [
   { key: "waiting", label: "New", icon: Clock },
@@ -28,16 +25,15 @@ const STATUS_STEPS = [
 ];
 
 export default function CustomerView() {
-  const [params] = useSearchParams();
-  const tableNo = Number(params.get("table") || 1);
+  const { slug, token } = useParams();
+  const base = `/api/public/${slug}/${token}`;
 
-  const [menu, setMenu] = useState([]);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
   const [category, setCategory] = useState("All");
   const [cart, setCart] = useState({});
   const [note, setNote] = useState("");
-  const [activeOrders, setActiveOrders] = useState([]);
-  const [billRequested, setBillRequested] = useState(false);
-  const [paymentChoice, setPaymentChoice] = useState("Online QR");
+  const [chosenPayment, setPaymentChoice] = useState("Online QR");
   const [showReview, setShowReview] = useState(false);
   const [reviewSubmitted, setReviewSubmitted] = useState(false);
   const [mealRating, setMealRating] = useState(5);
@@ -47,58 +43,28 @@ export default function CustomerView() {
   const [placing, setPlacing] = useState(false);
   const [requestingBill, setRequestingBill] = useState(false);
 
-  const loadTableData = () => {
-    fetch(`${API}/api/orders`)
-      .then((r) => r.json())
-      .then((all) =>
-        setActiveOrders(all.filter((o) => o.table_no === tableNo && !o.paid))
-      );
-    fetch(`${API}/api/bills`)
-      .then((r) => r.json())
-      .then((bills) => {
-        const myBill = bills.find((b) => b.table_no === tableNo);
-        if (myBill && myBill.bill_requested) {
-          setBillRequested(true);
-          if (myBill.payment_method) setPaymentChoice(myBill.payment_method);
-        } else {
-          setBillRequested(false);
-        }
-      });
-  };
+  const load = () =>
+    api(base)
+      .then((d) => {
+        setData(d);
+        setError((prev) => (prev.startsWith("No connection") ? "" : prev));
+        if (d.bill?.payment_method) setPaymentChoice(d.bill.payment_method);
+      })
+      .catch((e) => setError(e.message));
 
   useEffect(() => {
-    fetch(`${API}/api/menu`).then((r) => r.json()).then(setMenu);
-    loadTableData();
-  }, [tableNo]);
+    load();
+  }, [base]);
 
-  useEffect(() => {
-    const ws = new WebSocket(`${WS_BASE}/ws/table/${tableNo}`);
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === "order_update") {
-        setShowReview(false);
-        setReviewSubmitted(false);
-        setActiveOrders((prev) => {
-          const exists = prev.find((o) => o.id === data.order.id);
-          if (exists) {
-            return prev.map((o) => (o.id === data.order.id ? data.order : o));
-          }
-          return [data.order, ...prev];
-        });
-      } else if (data.type === "menu_update") {
-        setMenu(data.menu);
-      } else if (data.type === "bill_requested") {
-        setBillRequested(true);
-        if (data.payment_method) setPaymentChoice(data.payment_method);
-      } else if (data.type === "bill_paid") {
-        setActiveOrders([]);
-        setBillRequested(false);
-        setShowReview(true);
-      }
-    };
-    return () => ws.close();
-  }, [tableNo]);
+  const online = useLiveSocket(`/ws/table/${slug}/${token}`, (msg) => {
+    if (msg.type === "bill_paid") {
+      setShowReview(true);
+      setReviewSubmitted(false);
+    }
+    load();
+  });
 
+  const menu = data?.menu || [];
   const categories = ["All", ...new Set(menu.map((m) => m.category))];
   const filteredMenu =
     category === "All" ? menu : menu.filter((m) => m.category === category);
@@ -111,79 +77,76 @@ export default function CustomerView() {
         delete copy[item.id];
         return copy;
       }
-      return { ...prev, [item.id]: { ...item, qty: nextQty } };
+      return { ...prev, [item.id]: Math.min(nextQty, 50) };
     });
   };
 
-  const cartItems = Object.values(cart);
+  if (!data) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-center text-sm text-slate-600">
+        {error || "Loading menu..."}
+      </div>
+    );
+  }
+
+  const { restaurant, bill, table_no: tableNo } = data;
+  const activeOrders = bill?.orders || [];
+  // Always use the latest price and availability from the server.
+  const cartItems = Object.entries(cart)
+    .map(([id, qty]) => ({ ...menu.find((m) => m.id === Number(id)), qty }))
+    .filter((i) => i.available);
   const cartTotal = cartItems.reduce((sum, i) => sum + i.price * i.qty, 0);
 
-  const allUnpaidItems = activeOrders.flatMap((o) => o.items || []);
-  const subtotal = activeOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-  const cgst = Math.round(subtotal * 0.025 * 100) / 100;
-  const sgst = Math.round(subtotal * 0.025 * 100) / 100;
-  const grandTotal = Math.round((subtotal + cgst + sgst) * 100) / 100;
+  const allUnpaidItems = activeOrders.flatMap((o) => o.items);
+  const subtotal = bill?.subtotal || 0;
+  const gst = bill?.gst || 0;
+  const grandTotal = bill?.total || 0;
+  const billRequested = Boolean(bill?.bill_requested);
+  const methods = restaurant.upi_id ? ["Online QR", "Cash", "At Counter"] : ["Cash", "At Counter"];
+  const paymentChoice = methods.includes(chosenPayment) ? chosenPayment : "Cash";
+  const upiLink = `upi://pay?pa=${restaurant.upi_id}&pn=${encodeURIComponent(restaurant.name)}&am=${grandTotal.toFixed(2)}&cu=INR`;
 
-  const placeOrder = async () => {
-    if (cartItems.length === 0) return;
-    setPlacing(true);
+  const send = async (path, body) => {
+    setError("");
     try {
-      await fetch(`${API}/api/orders`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          table_no: tableNo,
-          items: cartItems.map(({ id, name, emoji, price, qty }) => ({
-            id,
-            name,
-            emoji: emoji || "🍽️",
-            price,
-            qty,
-          })),
-          note,
-        }),
-      });
-      setCart({});
-      setNote("");
-      setShowReview(false);
+      await api(base + path, { method: "POST", body });
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
     } finally {
-      setPlacing(false);
+      load();
     }
   };
 
+  const placeOrder = async () => {
+    setPlacing(true);
+    const items = cartItems.map(({ id, qty }) => ({ id, qty }));
+    if (await send("/orders", { items, note })) {
+      setCart({});
+      setNote("");
+      setShowReview(false);
+    }
+    setPlacing(false);
+  };
+
   const handleCallWaiter = async () => {
-    await fetch(`${API}/api/waiter-call/${tableNo}`, { method: "POST" });
-    setWaiterAlertSent(true);
-    setTimeout(() => setWaiterAlertSent(false), 6000);
+    if (await send("/call-waiter")) {
+      setWaiterAlertSent(true);
+      setTimeout(() => setWaiterAlertSent(false), 6000);
+    }
   };
 
   const requestBill = async () => {
     setRequestingBill(true);
-    try {
-      await fetch(`${API}/api/bills/${tableNo}/request`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payment_method: paymentChoice }),
-      });
-      setBillRequested(true);
-    } finally {
-      setRequestingBill(false);
-    }
+    await send("/request-bill", { payment_method: paymentChoice });
+    setRequestingBill(false);
   };
 
   const submitReview = async (e) => {
     e.preventDefault();
-    await fetch(`${API}/api/reviews`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        table_no: tableNo,
-        meal_rating: mealRating,
-        staff_rating: staffRating,
-        comment: reviewComment,
-      }),
-    });
-    setReviewSubmitted(true);
+    const body = { meal_rating: mealRating, staff_rating: staffRating, comment: reviewComment };
+    if (await send("/reviews", body)) setReviewSubmitted(true);
   };
 
   return (
@@ -191,7 +154,7 @@ export default function CustomerView() {
       <header className="sticky top-0 z-10 bg-slate-950 text-white px-4 py-3.5 shadow">
         <div className="max-w-lg mx-auto flex justify-between items-center">
           <div>
-            <h1 className="text-lg font-bold">Digital Menu</h1>
+            <h1 className="text-lg font-bold">{restaurant.name}</h1>
             <p className="text-xs text-slate-400">Table #{String(tableNo).padStart(2, "0")}</p>
           </div>
           <div className="flex items-center gap-2">
@@ -212,6 +175,15 @@ export default function CustomerView() {
       </header>
 
       <main className="max-w-lg mx-auto px-4 pt-4 space-y-5">
+        {!online && (
+          <p className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-3">Reconnecting...</p>
+        )}
+        {error && (
+          <p role="alert" className="text-xs bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3">{error}</p>
+        )}
+        {!restaurant.accepting_orders && (
+          <p className="text-xs bg-slate-100 text-slate-700 rounded-xl p-3">Online ordering is unavailable right now. Please order with the staff.</p>
+        )}
         {/* POST-MEAL REVIEW CARD */}
         {showReview && (
           <section className="bg-white rounded-2xl p-5 shadow-sm border border-emerald-200 space-y-4">
@@ -296,15 +268,15 @@ export default function CustomerView() {
               </form>
             )}
 
-            <a
-              href={GOOGLE_REVIEW_URL}
+            {restaurant.google_review_url && <a
+              href={restaurant.google_review_url}
               target="_blank"
               rel="noreferrer"
               className="w-full py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2"
             >
               <ExternalLink size={14} />
               Review Us on Google
-            </a>
+            </a>}
           </section>
         )}
 
@@ -319,7 +291,7 @@ export default function CustomerView() {
               return (
                 <div key={order.id} className="bg-white rounded-xl p-4 shadow-sm border border-slate-200">
                   <div className="flex justify-between text-xs text-slate-500 mb-3">
-                    <span className="font-bold text-slate-900">#{order.id}</span>
+                    <span className="font-bold text-slate-900">Order #{order.number}</span>
                     <span>{order.created_at}</span>
                   </div>
                   <div className="grid grid-cols-4 gap-1 mb-2">
@@ -380,14 +352,15 @@ export default function CustomerView() {
                   <span>Subtotal</span>
                   <span>Rs. {subtotal.toFixed(2)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>CGST (2.5%)</span>
-                  <span>Rs. {cgst.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>SGST (2.5%)</span>
-                  <span>Rs. {sgst.toFixed(2)}</span>
-                </div>
+                {gst > 0 && ["CGST", "SGST"].map((label, i) => {
+                  const half = Math.round(gst * 50) / 100;
+                  return (
+                    <div key={label} className="flex justify-between">
+                      <span>{label} ({restaurant.gst_rate / 2}%)</span>
+                      <span>Rs. {(i === 0 ? half : gst - half).toFixed(2)}</span>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex justify-between text-base font-bold text-slate-900 pt-2 border-t border-slate-200">
@@ -401,7 +374,7 @@ export default function CustomerView() {
                   Choose Payment Method
                 </p>
                 <div className="grid grid-cols-3 gap-2">
-                  {["Online QR", "Cash", "At Counter"].map((method) => (
+                  {methods.map((method) => (
                     <button
                       key={method}
                       type="button"
@@ -419,7 +392,8 @@ export default function CustomerView() {
 
                 {paymentChoice === "Online QR" && (
                   <div className="flex flex-col items-center bg-slate-50 rounded-xl p-3 border border-slate-200">
-                    <QRCodeSVG value={`${UPI_QR_VALUE}&am=${grandTotal}`} size={110} />
+                    <QRCodeSVG value={upiLink} size={110} />
+                    <a href={upiLink} className="mt-2 px-4 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold">Open UPI app</a>
                     <p className="text-[10px] text-slate-500 mt-1.5">
                       Scan with GPay / PhonePe / Paytm (Rs. {grandTotal.toFixed(2)})
                     </p>
@@ -494,9 +468,9 @@ export default function CustomerView() {
                   </div>
                 </div>
 
-                {!item.available ? (
+                {!item.available || !restaurant.accepting_orders ? (
                   <span className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-400 text-[10px] font-semibold shrink-0">
-                    Out
+                    {item.available ? "Unavailable" : "Out"}
                   </span>
                 ) : qty === 0 ? (
                   <button

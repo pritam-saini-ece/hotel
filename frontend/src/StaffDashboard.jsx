@@ -12,10 +12,12 @@ import {
   Users,
   ChevronRight,
   Star,
+  Settings,
+  LogOut,
 } from "lucide-react";
-
-const API = `http://${window.location.hostname}:8000`;
-const WS_BASE = `ws://${window.location.hostname}:8000`;
+import { Navigate, useNavigate } from "react-router-dom";
+import { api, getToken, setToken, useLiveSocket } from "./api";
+import SettingsTab from "./SettingsTab";
 
 const KDS_COLUMNS = [
   { key: "waiting", title: "NEW", headerBg: "bg-amber-400 text-slate-950" },
@@ -37,36 +39,33 @@ function formatElapsed(createdTs, nowSec) {
   return `${mins}:${secs}`;
 }
 
+const EMPTY_DISH = { name: "", emoji: "🍽️", category: "Mains", price: "", is_veg: true, desc: "" };
+
 export default function StaffDashboard() {
-  const [orders, setOrders] = useState([]);
-  const [menu, setMenu] = useState([]);
-  const [bills, setBills] = useState([]);
-  const [waiterCalls, setWaiterCalls] = useState([]);
+  const navigate = useNavigate();
+  const [state, setState] = useState(null);
   const [analytics, setAnalytics] = useState(null);
-  const [staffOnShift, setStaffOnShift] = useState(5);
   const [toast, setToast] = useState(null);
   const [tab, setTab] = useState("orders");
-  const [tableCount, setTableCount] = useState(8);
-  const [baseUrl, setBaseUrl] = useState(window.location.origin);
+  const [tableCount, setTableCount] = useState("");
   const [nowSec, setNowSec] = useState(Date.now() / 1000);
-
-  const [newItem, setNewItem] = useState({
-    name: "",
-    emoji: "🍽️",
-    category: "Mains",
-    price: "",
-    is_veg: true,
-    desc: "",
-  });
+  const [newItem, setNewItem] = useState(EMPTY_DISH);
+  const [editingId, setEditingId] = useState(null);
+  const token = getToken();
 
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(null), 5000);
   };
 
-  const loadAnalytics = () => {
-    fetch(`${API}/api/analytics`).then((r) => r.json()).then(setAnalytics);
+  const logout = () => {
+    setToken("");
+    navigate("/login");
   };
+
+  const fail = (e) => (e.status === 401 ? logout() : showToast(e.message));
+  const load = () => api("/api/staff/state").then(setState).catch(fail);
+  const loadAnalytics = () => api("/api/staff/analytics").then(setAnalytics).catch(fail);
 
   useEffect(() => {
     const timer = setInterval(() => setNowSec(Date.now() / 1000), 1000);
@@ -74,92 +73,81 @@ export default function StaffDashboard() {
   }, []);
 
   useEffect(() => {
-    fetch(`${API}/api/orders`).then((r) => r.json()).then(setOrders);
-    fetch(`${API}/api/menu`).then((r) => r.json()).then(setMenu);
-    fetch(`${API}/api/bills`).then((r) => r.json()).then(setBills);
-    fetch(`${API}/api/waiter-calls`).then((r) => r.json()).then(setWaiterCalls);
-    fetch(`${API}/api/settings`)
-      .then((r) => r.json())
-      .then((s) => setStaffOnShift(s.staff_on_shift || 5));
-    loadAnalytics();
+    if (token) load();
+  }, [token]);
 
-    const ws = new WebSocket(`${WS_BASE}/ws/kitchen`);
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === "new_order") {
-        setOrders((prev) => [data.order, ...prev]);
-        showToast(`New Order #${data.order.id} from Table T${String(data.order.table_no).padStart(2, "0")}`);
-        loadAnalytics();
-      } else if (data.type === "order_update") {
-        setOrders((prev) =>
-          prev.map((o) => (o.id === data.order.id ? data.order : o))
-        );
-      } else if (data.type === "menu_update") {
-        setMenu(data.menu);
-      } else if (data.type === "bills_update") {
-        setBills(data.bills);
-        loadAnalytics();
-      } else if (data.type === "waiter_call") {
-        setWaiterCalls(data.calls);
-        showToast(`Table T${String(data.table_no).padStart(2, "0")} is calling a waiter!`);
-      } else if (data.type === "waiter_calls_update") {
-        setWaiterCalls(data.calls);
-      }
-    };
-    return () => ws.close();
-  }, []);
+  const online = useLiveSocket(token ? "/ws/staff" : null, (msg) => {
+    const table = `T${String(msg.table_no).padStart(2, "0")}`;
+    if (msg.type === "new_order") showToast(`New Order #${msg.number} from Table ${table}`);
+    if (msg.type === "waiter_call") showToast(`Table ${table} is calling a waiter!`);
+    load();
+    if (tab === "analytics") loadAnalytics();
+  }, token);
 
-  const changeStatus = async (orderId, status) => {
-    await fetch(`${API}/api/orders/${orderId}/status`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
+  if (!token) return <Navigate to="/login" replace />;
+  if (!state) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-400 flex items-center justify-center text-sm">
+        {toast || "Loading dashboard..."}
+      </div>
+    );
+  }
+
+  const { restaurant, menu, tables, orders: activeOrders, bills, waiter_calls: waiterCalls } = state;
+
+  const act = async (path, method, body) => {
+    try {
+      await api(`/api/staff${path}`, { method, body });
+      await load();
+      return true;
+    } catch (e) {
+      fail(e);
+      load();
+      return false;
+    }
   };
 
-  const toggleAvailability = async (itemId) => {
-    await fetch(`${API}/api/menu/${itemId}/toggle`, { method: "PATCH" });
+  const changeStatus = (orderId, status) => act(`/orders/${orderId}/status`, "PATCH", { status });
+  const toggleAvailability = (itemId) => act(`/menu/${itemId}/toggle`, "PATCH");
+  const dismissWaiterCall = (tableNo) => act(`/waiter-calls/${tableNo}`, "DELETE");
+  const markPaid = (bill, method) =>
+    window.confirm(`Money received? Mark Rs. ${bill.total.toFixed(2)} from table ${bill.table_no} as paid (${method}).`) &&
+    act(`/bills/${bill.table_no}/pay`, "POST", { payment_method: method, order_ids: bill.orders.map((o) => o.id) });
+
+  const resetDishForm = () => {
+    setNewItem(EMPTY_DISH);
+    setEditingId(null);
   };
 
-  const dismissWaiterCall = async (tableNo) => {
-    await fetch(`${API}/api/waiter-call/${tableNo}`, { method: "DELETE" });
-  };
-
-  const updateStaffCount = async (delta) => {
-    const next = Math.max(1, staffOnShift + delta);
-    setStaffOnShift(next);
-    await fetch(`${API}/api/settings/staff`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ count: next }),
-    });
-  };
-
-  const markPaid = async (tableNo, paymentMethod) => {
-    await fetch(`${API}/api/bills/${tableNo}/pay`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payment_method: paymentMethod }),
-    });
-    fetch(`${API}/api/orders`).then((r) => r.json()).then(setOrders);
-    loadAnalytics();
-  };
-
-  const handleAddMenuItem = async (e) => {
+  const handleSaveDish = async (e) => {
     e.preventDefault();
-    if (!newItem.name || !newItem.price) return;
-    await fetch(`${API}/api/menu`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...newItem, price: Number(newItem.price) }),
-    });
-    setNewItem({ name: "", emoji: "🍽️", category: "Mains", price: "", is_veg: true, desc: "" });
+    const body = { ...newItem, price: Number(newItem.price) };
+    const ok = editingId ? await act(`/menu/${editingId}`, "PUT", body) : await act("/menu", "POST", body);
+    if (ok) resetDishForm();
   };
 
-  const activeOrders = orders.filter((o) => !o.paid);
+  const startEdit = ({ name, emoji, category, price, is_veg, desc, id }) => {
+    setNewItem({ name, emoji, category, price, is_veg, desc });
+    setEditingId(id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const deleteDish = (item) => {
+    if (!window.confirm(`Delete ${item.name}?`)) return;
+    if (editingId === item.id) resetDishForm();
+    act(`/menu/${item.id}`, "DELETE");
+  };
+
+  const saveTableCount = async () => {
+    if (await act("/tables", "PUT", { count: Number(tableCount) })) setTableCount("");
+  };
+
+  const resetQr = (num) =>
+    window.confirm(`Make a new QR for table ${num}? The old printed QR will stop working.`) &&
+    act(`/tables/${num}/reset-qr`, "POST");
+
   const busyTablesCount = new Set(activeOrders.map((o) => o.table_no)).size;
   const billAlertsCount = bills.filter((b) => b.bill_requested).length;
-  const tables = Array.from({ length: Math.max(1, tableCount) }, (_, i) => i + 1);
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-5 print:bg-white print:text-black print:p-0">
@@ -175,10 +163,10 @@ export default function StaffDashboard() {
       <header className="flex flex-wrap justify-between items-center gap-4 mb-5 print:hidden">
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
-            Kitchen display
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 ml-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              LIVE
+            {restaurant.name}
+            <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ml-2 ${online ? "text-emerald-400" : "text-rose-400"}`}>
+              <span className={`w-2 h-2 rounded-full animate-pulse ${online ? "bg-emerald-400" : "bg-rose-400"}`} />
+              {online ? "LIVE" : "OFFLINE - reconnecting"}
             </span>
           </h1>
         </div>
@@ -190,6 +178,7 @@ export default function StaffDashboard() {
             { id: "menu", label: "Menu", icon: UtensilsCrossed },
             { id: "analytics", label: "Sales Report", icon: BarChart3 },
             { id: "qr", label: "QR Codes", icon: QrCode },
+            { id: "settings", label: "Settings", icon: Settings },
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -215,14 +204,23 @@ export default function StaffDashboard() {
               </button>
             );
           })}
+          <button onClick={logout} className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-400 hover:text-white">
+            <LogOut size={14} /> Log out
+          </button>
         </div>
       </header>
+
+      {!restaurant.subscription_ok && (
+        <div className="mb-5 bg-rose-500/20 border border-rose-500 rounded-xl p-3 text-sm print:hidden">
+          Your trial or subscription has ended, so customers cannot place new orders. Please contact support to renew.
+        </div>
+      )}
 
       {/* OVERVIEW KPI STRIP */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5 print:hidden">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-[11px] text-slate-400 font-semibold uppercase">Today's Orders</p>
-          <p className="text-2xl font-bold mt-1">{analytics?.today_orders_count ?? 0}</p>
+          <p className="text-2xl font-bold mt-1">{state.today_orders_count}</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-[11px] text-slate-400 font-semibold uppercase">Busy Tables</p>
@@ -232,27 +230,11 @@ export default function StaffDashboard() {
           <p className="text-[11px] text-slate-400 font-semibold uppercase">Items in Menu</p>
           <p className="text-2xl font-bold text-emerald-400 mt-1">{menu.length}</p>
         </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-[11px] text-slate-400 font-semibold uppercase flex items-center gap-1">
-              <Users size={12} /> Staff on Shift
-            </p>
-            <p className="text-2xl font-bold mt-1">{staffOnShift}</p>
-          </div>
-          <div className="flex flex-col gap-1">
-            <button
-              onClick={() => updateStaffCount(1)}
-              className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold"
-            >
-              +
-            </button>
-            <button
-              onClick={() => updateStaffCount(-1)}
-              className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold"
-            >
-              -
-            </button>
-          </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-[11px] text-slate-400 font-semibold uppercase flex items-center gap-1">
+            <Users size={12} /> Bills Requested
+          </p>
+          <p className="text-2xl font-bold mt-1">{billAlertsCount}</p>
         </div>
       </div>
 
@@ -308,7 +290,7 @@ export default function StaffDashboard() {
                           }}
                         >
                           <div className="flex justify-between items-center pb-2 mb-2 border-b border-dashed border-slate-300">
-                            <span className="text-lg font-black">#{order.id}</span>
+                            <span className="text-lg font-black">#{order.number}</span>
                             <span className="text-sm font-bold text-slate-600">
                               T{String(order.table_no).padStart(2, "0")}
                             </span>
@@ -396,7 +378,7 @@ export default function StaffDashboard() {
                   <span>Rs. {bill.subtotal.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>GST (5%)</span>
+                  <span>GST ({restaurant.gst_rate}%)</span>
                   <span>Rs. {bill.gst.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-base font-black pt-1">
@@ -407,19 +389,19 @@ export default function StaffDashboard() {
 
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <button
-                  onClick={() => markPaid(bill.table_no, "Online QR")}
+                  onClick={() => markPaid(bill, "Online QR")}
                   className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
                 >
                   Paid QR
                 </button>
                 <button
-                  onClick={() => markPaid(bill.table_no, "Cash")}
+                  onClick={() => markPaid(bill, "Cash")}
                   className="py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold"
                 >
                   Paid Cash
                 </button>
                 <button
-                  onClick={() => markPaid(bill.table_no, "At Counter")}
+                  onClick={() => markPaid(bill, "At Counter")}
                   className="py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-bold"
                 >
                   Counter
@@ -434,11 +416,11 @@ export default function StaffDashboard() {
       {tab === "menu" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
           <form
-            onSubmit={handleAddMenuItem}
+            onSubmit={handleSaveDish}
             className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 h-fit"
           >
             <h2 className="font-bold flex items-center gap-2 text-sm">
-              <Plus size={16} /> Add New Dish
+              <Plus size={16} /> {editingId ? "Edit Dish" : "Add New Dish"}
             </h2>
             <div className="flex gap-2">
               <input
@@ -458,16 +440,19 @@ export default function StaffDashboard() {
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <select
+              <input
+                list="categories"
+                placeholder="Category"
                 value={newItem.category}
                 onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}
                 className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs"
-              >
-                <option>Starters</option>
-                <option>Mains</option>
-                <option>Drinks</option>
-                <option>Desserts</option>
-              </select>
+                required
+              />
+              <datalist id="categories">
+                {[...new Set(["Starters", "Mains", "Drinks", "Desserts", ...menu.map((m) => m.category)])].map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
               <input
                 type="number"
                 placeholder="Price (INR)"
@@ -496,11 +481,22 @@ export default function StaffDashboard() {
               type="submit"
               className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
             >
-              Add to Menu
+              {editingId ? "Save Changes" : "Add to Menu"}
             </button>
+            {editingId && (
+              <button type="button" onClick={resetDishForm} className="w-full text-xs text-slate-400">Cancel</button>
+            )}
           </form>
 
           <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3 h-fit">
+            {menu.length === 0 && (
+              <div className="md:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400 space-y-3">
+                <p>Your menu is empty. Add your dishes, or start with a sample menu and edit it.</p>
+                <button onClick={() => act("/menu/sample", "POST")} className="px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-bold">
+                  Load sample menu
+                </button>
+              </div>
+            )}
             {menu.map((item) => (
               <div
                 key={item.id}
@@ -513,6 +509,10 @@ export default function StaffDashboard() {
                     <p className="text-xs text-slate-400">
                       {item.category} - Rs. {item.price}
                     </p>
+                    <div className="flex gap-3 mt-1 text-[11px] font-semibold">
+                      <button onClick={() => startEdit(item)} className="text-sky-400">Edit</button>
+                      <button onClick={() => deleteDish(item)} className="text-rose-400">Delete</button>
+                    </div>
                   </div>
                 </div>
 
@@ -553,8 +553,8 @@ export default function StaffDashboard() {
               </p>
             </div>
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-              <p className="text-[11px] text-slate-400 font-semibold uppercase">Avg Order Value</p>
-              <p className="text-2xl font-bold mt-1">Rs. {analytics.avg_order_value.toFixed(2)}</p>
+              <p className="text-[11px] text-slate-400 font-semibold uppercase">Avg Bill Value</p>
+              <p className="text-2xl font-bold mt-1">Rs. {analytics.avg_bill_value.toFixed(2)}</p>
             </div>
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
               <p className="text-[11px] text-slate-400 font-semibold uppercase">Avg Meal Rating</p>
@@ -632,31 +632,27 @@ export default function StaffDashboard() {
       {tab === "qr" && (
         <div>
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-6 flex flex-wrap items-end gap-4 print:hidden">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                Number of Tables
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={tableCount}
-                onChange={(e) => setTableCount(Number(e.target.value))}
-                className="w-24 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm"
-              />
+            <div className="flex items-end gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                  Number of Tables
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={tableCount === "" ? tables.length : tableCount}
+                  onChange={(e) => setTableCount(e.target.value)}
+                  className="w-24 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm"
+                />
+              </div>
+              <button onClick={saveTableCount} disabled={tableCount === ""} className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-bold disabled:opacity-40">
+                Save
+              </button>
             </div>
-
-            <div className="flex-1 min-w-[240px]">
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                Base URL (use your MacBook Wi-Fi IP for phone scanning)
-              </label>
-              <input
-                type="text"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value.replace(/\/$/, ""))}
-                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm"
-              />
-            </div>
+            <p className="flex-1 min-w-[200px] text-[11px] text-slate-400">
+              QR links use this address: {window.location.origin}. Open the dashboard on your live website before printing.
+            </p>
 
             <button
               onClick={() => window.print()}
@@ -668,27 +664,30 @@ export default function StaffDashboard() {
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5 print:grid-cols-2 print:gap-6">
-            {tables.map((num) => {
-              const tableUrl = `${baseUrl}/menu?table=${num}`;
+            {tables.map(({ number: num, token: qrToken }) => {
+              const tableUrl = `${window.location.origin}/r/${restaurant.slug}/t/${qrToken}`;
               return (
                 <div
                   key={num}
                   className="bg-white text-slate-900 rounded-2xl p-6 shadow-sm border-2 border-slate-200 flex flex-col items-center text-center break-inside-avoid print:border-slate-800"
                 >
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1">
-                    Scan to Order
+                    Scan to Order · {restaurant.name}
                   </p>
                   <h3 className="text-2xl font-black mb-4">Table T{String(num).padStart(2, "0")}</h3>
                   <div className="p-3 bg-white rounded-xl border border-slate-200 mb-4">
                     <QRCodeSVG value={tableUrl} size={140} level="M" />
                   </div>
                   <p className="text-[10px] text-slate-400 break-all print:hidden">{tableUrl}</p>
+                  <button onClick={() => resetQr(num)} className="mt-2 text-[10px] font-semibold text-rose-600 print:hidden">New QR</button>
                 </div>
               );
             })}
           </div>
         </div>
       )}
+
+      {tab === "settings" && <SettingsTab restaurant={restaurant} onSave={async (body) => (await act("/settings", "PUT", body)) && showToast("Settings saved")} />}
     </div>
   );
 }
